@@ -99,6 +99,20 @@ button:focus-visible,.sq:focus-visible{outline:3px solid var(--acc);outline-offs
 .board{cursor:pointer}
 .drag{position:fixed;z-index:50;pointer-events:none;background-size:100%}
 .under{display:flex;justify-content:space-between;gap:8px;margin-top:10px;color:var(--mute);font-size:14px;font-weight:600}
+.ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.tb[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+.tip{color:var(--mute);font-size:13px;margin-top:6px}
+.ep{margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:var(--panel)}
+.ep[hidden]{display:none}
+.eh{display:flex;align-items:baseline;gap:12px}
+.ev{font-size:24px;font-weight:800;font-variant-numeric:tabular-nums}
+.ed{color:var(--mute);font-size:13px}
+.ln{font-size:14px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ln b{display:inline-block;min-width:54px;font-variant-numeric:tabular-nums}
+.en{color:var(--warn);font-size:13px;margin-top:6px}
+.en:empty{display:none}
+.bwrap.drawing .board{cursor:crosshair}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px}
 .panel h2{font-size:24px;line-height:1.15;margin:0 0 4px}
 .who{display:inline-block;margin:8px 0 10px;padding:3px 12px;border-radius:999px;font-size:14px;font-weight:800;background:var(--ink);color:var(--bg)}
@@ -118,8 +132,15 @@ button:focus-visible,.sq:focus-visible{outline:3px solid var(--acc);outline-offs
 </style>
 <main class="work">
   <div>
-    <div class="bwrap" id="bwrap"><div class="board" id="board"></div></div>
+    <div class="bwrap" id="bwrap"><div class="board" id="board"></div><svg class="ov" id="ov" viewBox="0 0 8 8" aria-hidden="true"></svg></div>
     <div class="under"><span id="turn"></span><span id="status"></span></div>
+    <div class="tools">
+      <button class="btn tb" id="drawb" aria-pressed="false" title="Draw arrows and mark squares with a tap (for phones and tablets)">✎ Draw</button>
+      <button class="btn tb" id="clr" title="Remove all arrows and marks">Clear</button>
+      <button class="btn tb" id="engb" aria-pressed="false" title="Stockfish analysis of the position on the board">Engine</button>
+    </div>
+    <div class="tip">Right-click a square to mark it, right-drag to draw an arrow. Hold Shift for red, Alt for blue. On a phone use ✎ Draw.</div>
+    <div class="ep" id="ep" hidden><div class="eh"><span class="ev" id="ev">…</span><span class="ed" id="ed"></span></div><div id="el"></div><div class="en" id="en"></div></div>
   </div>
   <section class="panel" aria-live="polite">
    <div id="exv">
@@ -2212,7 +2233,8 @@ const board=$('board'),bwrap=$('bwrap');
 let st={};try{st=JSON.parse(localStorage.getItem('hcrw5')||'{}')}catch(e){}
 const save=()=>{try{localStorage.setItem('hcrw5',JSON.stringify(st))}catch(e){}};
 st.done=st.done||{};st.miss=st.miss||{};
-let cur=0,ch,step,flip,sel=null,last=null,locked=false,missed=false,hintN=0,hl=null,mode='ex',rpi=0;
+let cur=0,ch,step,flip,sel=null,last=null,locked=false,missed=false,hintN=0,hl=null,mode='ex',rpi=0,solved=false;
+let shapes=[],shownFen=null,engBest=null,drawMode=false,pen=null;
 
 function sqName(r,f){return 'abcdefgh'[f]+(8-r)}
 function draw(c=ch){
@@ -2226,6 +2248,8 @@ function draw(c=ch){
   board.innerHTML=h;
   if(sel&&mode=='ex')for(const m of ch.moves({square:sel,verbose:true})){const e=board.querySelector(`[data-s="${m.to}"]`);e.classList.add('tgt');if(m.captured)e.classList.add('cap')}
   $('turn').textContent=(c.turn()=='w'?'White':'Black')+' to move';
+  const fen=c.fen();if(fen!==shownFen){shownFen=fen;shapes=[];engBest=null;engPos(fen)}
+  drawOv();
 }
 function tabs(){
   $('tabs').innerHTML=EX.map((x,i)=>`<button class="tab" role="tab" aria-selected="${i==cur}" data-i="${i}"><span class="dot ${st.done[i]?(st.miss[i]?'miss':'done'):''}"></span>${i+1}</button>`).join('')+
@@ -2233,8 +2257,8 @@ function tabs(){
 }
 function msg(html,cls=''){const m=$('msg');m.className='msg '+cls;m.innerHTML=html}
 function load(i){
-  cur=i;mode='ex';$('rpv').hidden=true;$('exv').hidden=false;const x=EX[i],g=GAMES[x.g];
-  ch=new Chess(g.fen);step=0;sel=null;last=null;locked=false;missed=false;hintN=0;hl=null;
+  cur=i;mode='ex';$('rpv').hidden=true;$('exv').hidden=false;setTimeout(engNote);const x=EX[i],g=GAMES[x.g];
+  ch=new Chess(g.fen);step=0;sel=null;last=null;locked=false;missed=false;hintN=0;hl=null;solved=false;shownFen=null;
   flip=ch.turn()=='b';
   $('ttl').textContent=`${i+1}. ${x.title}`;
   const w=$('who');w.textContent=flip?'You play Black':'You play White';w.className='who '+(flip?'b':'w');
@@ -2242,7 +2266,7 @@ function load(i){
   msg('Click a piece to see where it can go, or drag it.');
   $('next').hidden=true;$('game').hidden=true;$('hint').hidden=false;$('retry').hidden=false;$('key').hidden=true;
   $('status').textContent=x.steps.length>1?`Move 1 of ${x.steps.length}`:'';
-  tabs();draw();
+  tabs();draw();if(engOn)missed=true;
 }
 function san(m){return m.san.replace(/[+#]/g,'')}
 function tryMove(from,to){
@@ -2266,6 +2290,7 @@ function tryMove(from,to){
   locked=true;setTimeout(()=>{ch.undo();last=null;locked=false;draw()},near||bad?1600:1100);
 }
 function finish(){
+  solved=true;engNote();
   st.done[cur]=1;if(missed)st.miss[cur]=1;else delete st.miss[cur];save();
   const x=EX[cur],g=GAMES[x.g];
   $('key').hidden=false;
@@ -2320,8 +2345,13 @@ function marks(){
 }
 function sqAt(x,y){const r=board.getBoundingClientRect();if(x<r.left||y<r.top||x>=r.right||y>=r.bottom)return null;
   let j=Math.floor((x-r.left)/r.width*8),i=Math.floor((y-r.top)/r.height*8);if(flip){j=7-j;i=7-i}return 'abcdefgh'[j]+(8-i)}
+bwrap.addEventListener('contextmenu',e=>e.preventDefault());
 board.addEventListener('pointerdown',e=>{
-  if(mode!='ex'||locked||e.button>0)return;const s=sqAt(e.clientX,e.clientY);if(!s)return;const p=ch.get(s);
+  const s0=sqAt(e.clientX,e.clientY);if(!s0)return;
+  if(e.button===2||(drawMode&&e.button===0)){e.preventDefault();
+    pen={from:s0,col:e.shiftKey&&e.altKey?'y':e.shiftKey?'r':e.altKey?'b':'g',to:s0};try{board.setPointerCapture(e.pointerId)}catch(_){}return}
+  if(e.button===0&&shapes.length){shapes=[];drawOv()}
+  if(mode!='ex'||locked||e.button>0)return;const s=s0;const p=ch.get(s);
   e.preventDefault();
   if(p&&p.color==ch.turn()){
     sel=s;marks();const el=board.querySelector(`[data-s="${s}"] .pc`);const r=el.getBoundingClientRect();
@@ -2330,23 +2360,73 @@ board.addEventListener('pointerdown',e=>{
   }else if(sel){tryMove(sel,s)}
   else{sel=null;marks()}
 });
-function dmove(e){if(!drag)return;
+function dmove(e){if(pen){const s=sqAt(e.clientX,e.clientY);if(s&&s!=pen.to){pen.to=s;drawOv()}return}
+  if(!drag)return;
   if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)return;
   drag.moved=true;drag.el.style.zIndex=20;drag.el.style.transform=`translate(${e.clientX-drag.cx}px,${e.clientY-drag.cy}px) scale(1.12)`;
   board.querySelectorAll('.sq.over').forEach(q=>q.classList.remove('over'));const s=sqAt(e.clientX,e.clientY);if(s)board.querySelector(`[data-s="${s}"]`).classList.add('over');}
-function dup(e){if(!drag)return;const d=drag;drag=null;
+function dup(e){if(pen){const p=pen;pen=null;const to=sqAt(e.clientX,e.clientY)||p.to;
+    const t=to==p.from?'c':'a';const i=shapes.findIndex(x=>x.t==t&&x.from==p.from&&(t=='c'||x.to==to));
+    if(i>=0){const same=shapes[i].col==p.col;shapes.splice(i,1);if(!same)shapes.push({t,from:p.from,to,col:p.col})}else shapes.push({t,from:p.from,to,col:p.col});
+    drawOv();return}
+  if(!drag)return;const d=drag;drag=null;
   board.querySelectorAll('.sq.over').forEach(q=>q.classList.remove('over'));
   if(!d.moved)return;
   d.el.style.transform='';d.el.style.zIndex='';
   const s=sqAt(e.clientX,e.clientY);if(s&&s!=d.from)tryMove(d.from,s)}
 window.addEventListener('pointermove',dmove);window.addEventListener('pointerup',dup);window.addEventListener('pointercancel',dup);
+// arrows, marks and engine arrow
+const COL={g:'#15781B',r:'#882020',b:'#003088',y:'#e68f00',e:'#2d7fd0'};
+function xy(s){const f=s.charCodeAt(0)-97,r=+s[1]-1;return flip?[7-f+.5,r+.5]:[f+.5,7-r+.5]}
+function arrow(a,b,col,op,w){const [x1,y1]=xy(a),[x2,y2]=xy(b);const dx=x2-x1,dy=y2-y1,L=Math.hypot(dx,dy),ux=dx/L,uy=dy/L;
+  const hx=x2-ux*.18,hy=y2-uy*.18,bx=x2-ux*.5,by=y2-uy*.5,px=-uy*.27,py=ux*.27,sx=x1+ux*.2,sy=y1+uy*.2;
+  return `<g opacity="${op}"><line x1="${sx}" y1="${sy}" x2="${bx}" y2="${by}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/><polygon points="${hx},${hy} ${bx+px},${by+py} ${bx-px},${by-py}" fill="${col}"/></g>`}
+function drawOv(){let h='';
+  if(engBest&&engOn)h+=arrow(engBest.from,engBest.to,COL.e,.55,.16);
+  for(const s of shapes){if(s.t=='c'){const [x,y]=xy(s.from);h+=`<circle cx="${x}" cy="${y}" r=".45" fill="none" stroke="${COL[s.col]}" stroke-width=".07" opacity=".85"/>`}else h+=arrow(s.from,s.to,COL[s.col],.8,.15)}
+  if(pen&&pen.to!=pen.from)h+=arrow(pen.from,pen.to,COL[pen.col],.6,.15);
+  $('ov').innerHTML=h}
+$('drawb').onclick=()=>{drawMode=!drawMode;$('drawb').setAttribute('aria-pressed',drawMode);bwrap.classList.toggle('drawing',drawMode);sel=null;marks&&mode=='ex'&&marks()};
+$('clr').onclick=()=>{shapes=[];drawOv()};
+let eng=null,engOn=false,searching=false,pending=null,anFen=null,info={},raf=0;
+const ENGINE='../engine/stockfish.wasm.js';
+function engNote(){$('en').textContent=engOn&&mode=='ex'&&!solved?'Engine on: this position will count as solved with help.':''}
+function post(c){try{eng.postMessage(c)}catch(e){}}
+function engInit(){if(eng)return true;
+  try{const ok=typeof WebAssembly=='object'&&WebAssembly.validate(Uint8Array.of(0,97,115,109,1,0,0,0));if(!ok)throw 0;
+    eng=new Worker(ENGINE);eng.onmessage=e=>onEng(String(e.data));eng.onerror=()=>engFail();
+    post('uci');post('setoption name MultiPV value 2');post('isready');return true}catch(e){engFail();return false}}
+function engFail(){eng=null;engOn=false;$('engb').setAttribute('aria-pressed','false');$('ep').hidden=false;$('ev').textContent='–';$('ed').textContent='';$('el').innerHTML='<div class="ln">The engine cannot run here. Open the page in a recent Chrome, Safari or Firefox.</div>';}
+function engPos(fen){anFen=anFen;if(!engOn)return;
+  const c=new Chess(fen);if(c.isGameOver()){if(searching){pending=null;post('stop')}info={};$('ev').textContent=c.isCheckmate()?(c.turn()=='w'?'0-1':'1-0'):'½-½';$('ed').textContent=c.isCheckmate()?'checkmate':'draw';$('el').innerHTML='';return}
+  if(searching){pending=fen;post('stop')}else start(fen)}
+function start(fen){searching=true;info={};anFen=fen;engBest=null;$('ev').textContent='…';$('ed').textContent='';$('el').innerHTML='';post('position fen '+fen);post('go depth 22')}
+function onEng(l){
+  if(l.startsWith('bestmove')){searching=false;if(pending){const f=pending;pending=null;start(f)}return}
+  if(!l.startsWith('info')||pending||!searching)return;
+  const m=l.match(/ depth (\d+) .*?multipv (\d+) .*?score (cp|mate) (-?\d+).*? pv (.+)$/);if(!m)return;
+  info[m[2]]={d:+m[1],k:m[3],v:+m[4],pv:m[5].split(' ')};
+  if(!raf)raf=requestAnimationFrame(()=>{raf=0;engShow()})}
+function fmt(k,v,turn){const s=turn=='w'?1:-1;if(k=='mate')return '#'+(v*s);const x=v*s/100;return (x>0?'+':'')+x.toFixed(2)}
+function engShow(){if(!engOn)return;const c0=new Chess(anFen),turn=c0.turn();
+  const one=info[1];if(!one)return;$('ev').textContent=fmt(one.k,one.v,turn);$('ed').textContent='depth '+one.d;
+  engBest={from:one.pv[0].slice(0,2),to:one.pv[0].slice(2,4)};drawOv();
+  $('el').innerHTML=[1,2].filter(k=>info[k]).map(k=>{const L=info[k],c=new Chess(anFen);let out='';let first=true;
+    for(const u of L.pv.slice(0,10)){let mv;try{mv=c.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]||'q'})}catch(e){break}
+      const n=c.moveNumber();out+=(mv.color=='w'?`${n}.`:(first?`${n-1}...`:''))+mv.san+' ';first=false}
+    return `<div class="ln"><b>${fmt(L.k,L.v,turn)}</b> ${out}</div>`}).join('')}
+$('engb').onclick=()=>{
+  if(engOn){engOn=false;$('engb').setAttribute('aria-pressed','false');$('ep').hidden=true;if(searching){pending=null;post('stop')}engBest=null;drawOv();engNote();return}
+  if(!engInit())return;engOn=true;$('engb').setAttribute('aria-pressed','true');$('ep').hidden=false;
+  if(mode=='ex'&&!solved)missed=true;engNote();
+  pending=null;if(searching){pending=shownFen;post('stop')}else start(shownFen)};
 $('tabs').addEventListener('click',e=>{const b=e.target.closest('.tab');if(b){stopPlay();load(+b.dataset.i)}});
 $('hint').onclick=()=>{if(mode!='ex')return;const s=EX[cur].steps[step];missed=true;hintN=Math.min(hintN+1,2);
   if(hintN==2){hl=s.hl;draw()}msg(`<b class=n>Hint ${hintN}.</b> ${s.hint[hintN-1]}`,'near')};
 $('retry').onclick=()=>load(cur);
 $('next').onclick=()=>{const g=$('next').dataset.go;if(g=='reset'){st={done:{},miss:{}};save();load(0)}else load(+g)};
 $('game').onclick=replay;
-$('rx').onclick=()=>{stopPlay();mode='ex';$('rpv').hidden=true;$('exv').hidden=false;const ls=ch.history({verbose:true});last=ls[ls.length-1]||null;draw()};
+$('rx').onclick=()=>{stopPlay();setTimeout(engNote);mode='ex';$('rpv').hidden=true;$('exv').hidden=false;const ls=ch.history({verbose:true});last=ls[ls.length-1]||null;draw()};
 $('r0').onclick=()=>{stopPlay();go(0)};$('rb').onclick=()=>{stopPlay();go(rpi-1)};$('rf').onclick=()=>{stopPlay();go(rpi+1)};$('r9').onclick=()=>{stopPlay();go(1e9)};
 $('rp').onclick=play;
 $('moves').addEventListener('click',e=>{const b=e.target.closest('.mv');if(b){stopPlay();go(+b.dataset.k)}});
